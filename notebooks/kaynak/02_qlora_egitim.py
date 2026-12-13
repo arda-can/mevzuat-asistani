@@ -9,8 +9,8 @@
 # - %15 örnekte doğru madde yoktur → model "Verilen kanun maddelerinde bu sorunun cevabı bulunmuyor." demeyi
 #   öğrenir (uydurmak yerine).
 #
-# - **Çalışma zamanı:** L4 GPU (24 GB) ya da A100; T4 yetmez
-# - **Süre / maliyet:** 1 epoch L4'te ~3-4 saat (~6-8 işlem birimi), A100'de ~1-1,5 saat (~10 birim)
+# - **Çalışma zamanı:** GPU (T4, L4 ya da A100; ayarlar otomatik seçilir)
+# - **Süre / maliyet:** T4'te ~3-4 saat (~5 işlem birimi, örnekler 4.500 ile sınırlı); L4 ~3 saat, A100 ~1-1,5 saat
 # - **Girdi:** 1. not defterinin çıktısı `qa_egitim.jsonl`
 # - **Çıktı:** Hugging Face'te gizli `mevzuat-qwen2.5-7b-lora` deposunda LoRA adapter'ı (~160 MB);
 #   `mevzuat-asistani-veri` deposunda `madde_vektorleri.npy`
@@ -38,13 +38,11 @@ if not gpu:
     raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → L4 GPU seç, sonra Tümünü çalıştır.")
 print("GPU:", gpu)
 bellek_mib = int(gpu.split(",")[1].strip().split()[0])
-if bellek_mib < 20000:
-    raise RuntimeError(
-        f"Bu GPU'nun belleği {bellek_mib // 1024} GB; en az 24 GB gerekir. "
-        "Çalışma zamanı → Çalışma zamanı türünü değiştir → L4 GPU (ya da A100) seç, sonra Tümünü çalıştır."
-    )
-BUYUK_GPU = bellek_mib >= 35000  # A100 40 GB; değilse L4 24 GB ayarları kullanılır
-print("Ayarlar:", "A100 (tam model)" if BUYUK_GPU else "L4 (4-bit AWQ model, küçük grup)")
+if bellek_mib < 14000:
+    raise RuntimeError(f"Bu GPU'nun belleği {bellek_mib // 1024} GB; en az 15 GB (T4) gerekir.")
+# Ayarlar GPU'ya göre seçilir: a100 (40 GB), l4 (24 GB), t4 (15 GB, bfloat16 desteklemez)
+PROFIL = "a100" if bellek_mib >= 35000 else "l4" if bellek_mib >= 20000 else "t4"
+print("Ayar profili:", PROFIL)
 
 # 2) Kurulum: paketler PyTorch'u güncellediği için kurulumdan sonra oturum yeniden başlatılmalı.
 #    İlk çalıştırmada oturum kendiliğinden yeniden başlar; bağlantı gelince tekrar "Tümünü çalıştır" de.
@@ -141,6 +139,11 @@ for k, aday_sira in zip(qa, siralama):
         }
     )
 
+# T4 yavaş olduğu için eğitim örnekleri sınırlanır (~3 saat); diğer GPU'larda hepsi kullanılır
+if PROFIL == "t4" and len(ornekler) > 4500:
+    ornekler = random.Random(11).sample(ornekler, 4500)
+    print("T4: eğitim 4.500 örnekle sınırlandı")
+
 # Doğrulama kümesi de MADDE düzeyinde ayrılır
 egitim_maddeleri = sorted({o["madde_id"] for o in ornekler})
 random.Random(7).shuffle(egitim_maddeleri)
@@ -170,16 +173,17 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from trl import SFTConfig, SFTTrainer
 
 TEMEL = "Qwen/Qwen2.5-7B-Instruct"
+HESAP_TIPI = torch.float16 if PROFIL == "t4" else torch.bfloat16  # T4 bfloat16 desteklemez
 tok = AutoTokenizer.from_pretrained(TEMEL)
 model = AutoModelForCausalLM.from_pretrained(
     TEMEL,
     quantization_config=BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.bfloat16,
+        bnb_4bit_compute_dtype=HESAP_TIPI,
         bnb_4bit_use_double_quant=True,
     ),
-    dtype=torch.bfloat16,
+    dtype=HESAP_TIPI,
     device_map={"": 0},
     attn_implementation="sdpa",
 )
@@ -196,6 +200,8 @@ def token_sayisi(ornek):
 onceki = len(ds_egitim)
 ds_egitim = ds_egitim.filter(lambda o: token_sayisi(o) <= MAKS_TOKEN)
 ds_dogrulama = ds_dogrulama.filter(lambda o: token_sayisi(o) <= MAKS_TOKEN)
+if len(ds_dogrulama) > 200:  # doğrulama her 50 adımda bir çalışır; süre için sınırlanır
+    ds_dogrulama = ds_dogrulama.shuffle(seed=0).select(range(200))
 print(f"Uzunluk sınırını aşan {onceki - len(ds_egitim)} eğitim örneği atıldı; kalan {len(ds_egitim)}")
 
 lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM")
@@ -203,15 +209,17 @@ ayarlar = SFTConfig(
     output_dir=str(YEREL / "kontrol_noktalari"),
     num_train_epochs=1,
     # Etkin grup boyutu iki GPU'da da 16
-    per_device_train_batch_size=4 if BUYUK_GPU else 2,
-    gradient_accumulation_steps=4 if BUYUK_GPU else 8,
+    per_device_train_batch_size={"a100": 4, "l4": 2, "t4": 1}[PROFIL],
+    gradient_accumulation_steps={"a100": 4, "l4": 8, "t4": 16}[PROFIL],
+    per_device_eval_batch_size=1,  # büyük sözlükte (152k) doğrulama çıktıları çok bellek ister
     learning_rate=2e-4,
     lr_scheduler_type="cosine",
     warmup_ratio=0.03,
     max_length=MAKS_TOKEN,
     completion_only_loss=True,  # kayıp yalnızca cevap kısmında hesaplanır
     gradient_checkpointing=True,
-    bf16=True,
+    bf16=PROFIL != "t4",
+    fp16=PROFIL == "t4",
     logging_steps=10,
     eval_strategy="steps",
     eval_steps=50,

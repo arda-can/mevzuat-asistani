@@ -10,8 +10,8 @@
 #    - C: ince ayarlı model + RAG
 #    Ölçüler: kaynak doğruluğu, "cevap yok" davranışı ve hakem model puanı (1-5).
 #
-# - **Çalışma zamanı:** L4 GPU (24 GB) ya da A100; T4 yetmez
-# - **Süre / maliyet:** L4'te ~1-1,5 saat (~3 işlem birimi), A100'de ~45 dk (~6 birim)
+# - **Çalışma zamanı:** GPU (T4, L4 ya da A100; ayarlar otomatik seçilir)
+# - **Süre / maliyet:** T4'te ~1,5-2 saat (~2-3 işlem birimi); L4/A100'de daha hızlı
 # - **Girdi:** Hugging Face'teki gizli depolardan `qa_test.jsonl`, `madde_vektorleri.npy` ve LoRA adapter'ı
 # - **Çıktı:** `mevzuat-asistani-veri` deposunda `sonuclar.md`
 #
@@ -40,13 +40,11 @@ if not gpu:
     raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → L4 GPU seç, sonra Tümünü çalıştır.")
 print("GPU:", gpu)
 bellek_mib = int(gpu.split(",")[1].strip().split()[0])
-if bellek_mib < 20000:
-    raise RuntimeError(
-        f"Bu GPU'nun belleği {bellek_mib // 1024} GB; en az 24 GB gerekir. "
-        "Çalışma zamanı → Çalışma zamanı türünü değiştir → L4 GPU (ya da A100) seç, sonra Tümünü çalıştır."
-    )
-BUYUK_GPU = bellek_mib >= 35000  # A100 40 GB; değilse L4 24 GB ayarları kullanılır
-print("Ayarlar:", "A100 (tam model)" if BUYUK_GPU else "L4 (4-bit AWQ model, küçük grup)")
+if bellek_mib < 14000:
+    raise RuntimeError(f"Bu GPU'nun belleği {bellek_mib // 1024} GB; en az 15 GB (T4) gerekir.")
+# Ayarlar GPU'ya göre seçilir: a100 (40 GB), l4 (24 GB), t4 (15 GB, bfloat16 desteklemez)
+PROFIL = "a100" if bellek_mib >= 35000 else "l4" if bellek_mib >= 20000 else "t4"
+print("Ayar profili:", PROFIL)
 
 # 2) Kurulum: paketler PyTorch'u güncellediği için kurulumdan sonra oturum yeniden başlatılmalı.
 #    İlk çalıştırmada oturum kendiliğinden yeniden başlar; bağlantı gelince tekrar "Tümünü çalıştır" de.
@@ -152,11 +150,19 @@ from vllm import LLM, SamplingParams
 from huggingface_hub import snapshot_download
 from vllm.lora.request import LoRARequest
 
-TEMEL = "Qwen/Qwen2.5-7B-Instruct"
+# T4'te 7B model (15 GB) sığmaz: aynı modelin resmi 4-bit AWQ sürümü kullanılır, LoRA onun üstüne uygulanır
+TEMEL = "Qwen/Qwen2.5-7B-Instruct" if PROFIL != "t4" else "Qwen/Qwen2.5-7B-Instruct-AWQ"
 ORNEK_SAYISI = 400  # maliyet için alt küme; tamamı için len(test_qa)
 ornekler = random.Random(0).sample(test_qa, min(ORNEK_SAYISI, len(test_qa)))
 
-llm = LLM(model=TEMEL, dtype="bfloat16", max_model_len=8192, enable_lora=True, max_lora_rank=16, gpu_memory_utilization=0.85)
+llm = LLM(
+    model=TEMEL,
+    dtype="float16" if PROFIL == "t4" else "bfloat16",
+    max_model_len=8192 if PROFIL != "t4" else 4096,
+    enable_lora=True,
+    max_lora_rank=16,
+    gpu_memory_utilization=0.85 if PROFIL != "t4" else 0.90,
+)
 ayar = SamplingParams(temperature=0.0, max_tokens=400)
 adapter_yolu = snapshot_download(MODEL, local_dir=str(YEREL / "adapter"), ignore_patterns=["last-checkpoint/*"])
 ince_ayar = LoRARequest("mevzuat", 1, adapter_yolu)
@@ -216,7 +222,7 @@ for k in random.Random(5).sample(ornekler, 3):
 # ## 4 · Hakem model puanı
 #
 # Önce **oturumu yeniden başlat**, kurulum ve ikinci hücreyi çalıştır, sonra buradan devam et.
-# Hakem: Qwen2.5-14B-Instruct (L4'te 4-bit AWQ). Referans cevap ve madde metni verilir, 1-5 arası puanlar.
+# Hakem: Qwen2.5-14B-Instruct (A100 dışında 4-bit AWQ). Referans cevap ve madde metni verilir, 1-5 arası puanlar.
 # Sınır: soruları üreten model de aynı aile olduğu için hakem referans üslubunu kayırabilir;
 # sonuçlar göreli karşılaştırma için anlamlıdır, mutlak doğruluk ölçüsü değildir.
 
@@ -224,8 +230,13 @@ for k in random.Random(5).sample(ornekler, 3):
 from vllm import LLM, SamplingParams
 
 ornekler = [json.loads(s) for s in open(indir("test_cevaplari.jsonl", VERI), encoding="utf-8")]
-HAKEM = "Qwen/Qwen2.5-14B-Instruct" if BUYUK_GPU else "Qwen/Qwen2.5-14B-Instruct-AWQ"
-hakem = LLM(model=HAKEM, dtype="auto", max_model_len=8192, gpu_memory_utilization=0.90)
+HAKEM = "Qwen/Qwen2.5-14B-Instruct" if PROFIL == "a100" else "Qwen/Qwen2.5-14B-Instruct-AWQ"
+hakem = LLM(
+    model=HAKEM,
+    dtype="float16" if PROFIL == "t4" else "auto",
+    max_model_len=8192 if PROFIL != "t4" else 4096,
+    gpu_memory_utilization=0.90,
+)
 
 HAKEM_SABLON = """Bir hukuk asistanının cevabını değerlendir.
 
