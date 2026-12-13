@@ -39,6 +39,12 @@ if shutil.which("nvidia-smi"):
 if not gpu:
     raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → A100 GPU seç, sonra Tümünü çalıştır.")
 print("GPU:", gpu)
+bellek_mib = int(gpu.split(",")[1].strip().split()[0])
+if bellek_mib < 35000:
+    raise RuntimeError(
+        f"Bu GPU'nun belleği {bellek_mib // 1024} GB; bu not defteri en az 40 GB ister (A100). "
+        "Çalışma zamanı → Çalışma zamanı türünü değiştir → A100 GPU seç, sonra Tümünü çalıştır."
+    )
 
 # 2) Kurulum: paketler PyTorch'u güncellediği için kurulumdan sonra oturum yeniden başlatılmalı.
 #    İlk çalıştırmada oturum kendiliğinden yeniden başlar; bağlantı gelince tekrar "Tümünü çalıştır" de.
