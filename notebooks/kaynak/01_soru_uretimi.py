@@ -1,0 +1,109 @@
+# %% [markdown]
+# # 1 · Sentetik soru-cevap üretimi
+#
+# Her kanun maddesinden 3 soru-cevap çifti üretir (doğrudan, günlük dilde senaryo, ayrıntı).
+# Üretici model **Qwen2.5-14B-Instruct** (Apache 2.0), **vLLM** ile toplu çalıştırılır.
+#
+# - **Çalışma zamanı:** A100 GPU (Çalışma zamanı → Çalışma zamanı türünü değiştir → A100)
+# - **Süre / maliyet:** ~2.450 madde için kurulum dahil ~45-60 dk, yaklaşık **10-15 işlem birimi**
+# - **Çıktı:** Drive'da `mevzuat-asistani/qa_egitim.jsonl` ve `qa_test.jsonl`
+#
+# Önce `DENEME = True` ile 20 maddede dene, çıktıları oku, sonra tamamını çalıştır.
+
+# %%
+from google.colab import drive
+
+drive.mount("/content/drive")
+CIKTI = "/content/drive/MyDrive/mevzuat-asistani"
+REPO_URL = "https://github.com/arda-can/mevzuat-asistani.git"
+
+!mkdir -p {CIKTI}
+!git clone -q {REPO_URL} /content/mevzuat-asistani 2>/dev/null || git -C /content/mevzuat-asistani pull -q
+%cd /content/mevzuat-asistani
+!pip install -q vllm
+
+# %%
+import json
+import random
+import sys
+
+sys.path.insert(0, "/content/mevzuat-asistani")
+from src.asistan.bolme import maddeleri_oku
+from src.asistan.istemler import KAYNAK_RE, kaynak_etiketi, soru_uretim_mesajlari
+from src.asistan.olcumler import json_ayikla
+
+maddeler = {m["id"]: m for m in maddeleri_oku()}
+bolme = json.load(open("data/processed/bolme.json", encoding="utf-8"))
+test_idler = set(bolme["test"])
+hedef_idler = bolme["egitim"] + bolme["test"]
+
+DENEME = True  # Önce 20 maddeyle dene; çıktılar iyiyse False yapıp yeniden çalıştır
+if DENEME:
+    hedef_idler = random.Random(0).sample(hedef_idler, 20)
+print(f"{len(hedef_idler)} madde için soru üretilecek")
+
+# %%
+from vllm import LLM, SamplingParams
+
+URETICI = "Qwen/Qwen2.5-14B-Instruct"
+llm = LLM(model=URETICI, dtype="bfloat16", max_model_len=8192, gpu_memory_utilization=0.90)
+ayarlar = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=1200, seed=0)
+
+konusmalar = [soru_uretim_mesajlari(maddeler[i]) for i in hedef_idler]
+ciktilar = llm.chat(konusmalar, ayarlar, use_tqdm=True)
+
+# %%
+kayitlar, hatali, gorulen = [], 0, set()
+for mid, cikti in zip(hedef_idler, ciktilar):
+    madde = maddeler[mid]
+    veri = json_ayikla(cikti.outputs[0].text)
+    if not veri or not isinstance(veri.get("sorular"), list):
+        hatali += 1
+        continue
+    for s in veri["sorular"]:
+        if not isinstance(s, dict):
+            continue
+        soru = str(s.get("soru", "")).strip()
+        cevap = str(s.get("cevap", "")).strip()
+        if len(soru) < 15 or len(cevap) < 30 or soru.lower() in gorulen:
+            continue
+        gorulen.add(soru.lower())
+        # Modelin yazdığı kaynak etiketini sil, doğrusunu biz ekleyelim (yanlış madde numarasına karşı)
+        cevap = KAYNAK_RE.sub("", cevap).strip() + " " + kaynak_etiketi(madde)
+        kayitlar.append(
+            {
+                "madde_id": mid,
+                "tur": str(s.get("tur", "")),
+                "soru": soru,
+                "cevap": cevap,
+                "bolum": "test" if mid in test_idler else "egitim",
+            }
+        )
+
+print(f"JSON'u okunamayan madde: {hatali}/{len(hedef_idler)}")
+print(f"Üretilen soru: {len(kayitlar)}")
+from collections import Counter
+
+print(Counter(k["bolum"] for k in kayitlar), Counter(k["tur"] for k in kayitlar))
+
+# %% [markdown]
+# ## Elle kontrol
+# Rastgele örnekleri oku. Bakılacaklar: soru maddeden cevaplanabiliyor mu, cevap maddede olmayan
+# bilgi uyduruyor mu, senaryo soruları gerçekten günlük dilde mi?
+
+# %%
+for k in random.Random(1).sample(kayitlar, min(8, len(kayitlar))):
+    m = maddeler[k["madde_id"]]
+    print(f"— {m['kisa_ad']} md. {m['madde']} ({k['tur']})\nS: {k['soru']}\nC: {k['cevap']}\n")
+
+# %%
+if not DENEME:
+    for bolum in ("egitim", "test"):
+        yol = f"{CIKTI}/qa_{bolum}.jsonl"
+        with open(yol, "w", encoding="utf-8") as f:
+            for k in kayitlar:
+                if k["bolum"] == bolum:
+                    f.write(json.dumps(k, ensure_ascii=False) + "\n")
+        print("Kaydedildi:", yol)
+else:
+    print("DENEME modu: dosya kaydedilmedi. Çıktılar iyiyse DENEME = False yapıp baştan çalıştır.")
