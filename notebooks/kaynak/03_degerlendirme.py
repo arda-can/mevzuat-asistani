@@ -12,41 +12,50 @@
 #
 # - **Çalışma zamanı:** A100 GPU
 # - **Süre / maliyet:** ~45-60 dk, yaklaşık **10-15 işlem birimi**
-# - **Girdi:** `qa_test.jsonl`, `adapter/`, `madde_vektorleri.npy`
+# - **Girdi:** Hugging Face'teki gizli depolardan `qa_test.jsonl`, `madde_vektorleri.npy` ve LoRA adapter'ı
+# - **Çıktı:** `mevzuat-asistani-veri` deposunda `sonuclar.md`
 #
 # Not: vLLM aynı oturumda ikinci bir modeli yüklerken belleği tam boşaltamayabilir. 4. bölümden (hakem) önce
-# **Çalışma zamanı → Oturumu yeniden başlat** yapıp yalnızca kurulum hücresini ve 4. bölümü çalıştır;
-# önceki cevaplar Drive'a kaydedilmiş olur.
+# **Çalışma zamanı → Oturumu yeniden başlat** yapıp ilk iki kod hücresini ve 4. bölümü çalıştır;
+# önceki cevaplar Hugging Face'e kaydedilmiş olur.
+#
+# **Hazırlık (bir kez):** [huggingface.co](https://huggingface.co) hesabı aç → Settings → Access Tokens →
+# *Create new token* (tür: **Write**). Colab'da sol menüdeki 🔑 anahtar simgesi → *Yeni gizli anahtar ekle* →
+# ad: `HF_TOKEN`, değer: anahtar → **Not defteri erişimi** açık. Çıktılar Drive'a değil, Hugging Face'teki
+# gizli depolara kaydedilir.
 
 # %%
-from google.colab import drive
-
-drive.mount("/content/drive")
-CIKTI = "/content/drive/MyDrive/mevzuat-asistani"
 REPO_URL = "https://github.com/arda-can/mevzuat-asistani.git"
-
 !git clone -q {REPO_URL} /content/mevzuat-asistani 2>/dev/null || git -C /content/mevzuat-asistani pull -q
 %cd /content/mevzuat-asistani
 !pip install -q vllm sentence-transformers rank_bm25
+
+import sys
+
+sys.path.insert(0, "/content/mevzuat-asistani")
+from src.asistan.hub import MODEL_DEPOSU, VERI_DEPOSU, YEREL, giris, indir, yukle
+
+kullanici = giris()
+VERI = f"{kullanici}/{VERI_DEPOSU}"
+MODEL = f"{kullanici}/{MODEL_DEPOSU}"
+print("Hugging Face kullanıcısı:", kullanici)
 
 # %%
 import json
 import random
 import re
-import sys
 
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, "/content/mevzuat-asistani")
 from src.asistan.bolme import maddeleri_oku
 from src.asistan.istemler import CEVAP_YOK, mesajlar
 from src.asistan.olcumler import cevap_ozeti, json_ayikla, mrr, recall_at_k
 
 maddeler = {m["id"]: m for m in maddeleri_oku()}
-madde_idleri = json.load(open(f"{CIKTI}/madde_idleri.json"))
-madde_vek = np.load(f"{CIKTI}/madde_vektorleri.npy").astype(np.float32)
-test_qa = [json.loads(s) for s in open(f"{CIKTI}/qa_test.jsonl", encoding="utf-8")]
+madde_idleri = json.load(open(indir("madde_idleri.json", VERI)))
+madde_vek = np.load(indir("madde_vektorleri.npy", VERI)).astype(np.float32)
+test_qa = [json.loads(s) for s in open(indir("qa_test.jsonl", VERI), encoding="utf-8")]
 assert all(k["bolum"] == "test" for k in test_qa)
 print(len(test_qa), "test sorusu")
 
@@ -94,7 +103,8 @@ arama_tablosu = pd.DataFrame(
         for ad, sonuc in aramalar.items()
     }
 ).T.round(3)
-arama_tablosu.to_csv(f"{CIKTI}/arama_sonuclari.csv")
+arama_tablosu.to_csv(YEREL / "arama_sonuclari.csv")
+yukle([YEREL / "arama_sonuclari.csv"], VERI, mesaj="Arama sonuçları")
 arama_tablosu
 
 # %%
@@ -112,6 +122,7 @@ del gomucu
 # %%
 import torch
 from vllm import LLM, SamplingParams
+from huggingface_hub import snapshot_download
 from vllm.lora.request import LoRARequest
 
 TEMEL = "Qwen/Qwen2.5-7B-Instruct"
@@ -120,7 +131,8 @@ ornekler = random.Random(0).sample(test_qa, min(ORNEK_SAYISI, len(test_qa)))
 
 llm = LLM(model=TEMEL, dtype="bfloat16", max_model_len=8192, enable_lora=True, max_lora_rank=16, gpu_memory_utilization=0.85)
 ayar = SamplingParams(temperature=0.0, max_tokens=400)
-ince_ayar = LoRARequest("mevzuat", 1, f"{CIKTI}/adapter")
+adapter_yolu = snapshot_download(MODEL, local_dir=str(YEREL / "adapter"), ignore_patterns=["last-checkpoint/*"])
+ince_ayar = LoRARequest("mevzuat", 1, adapter_yolu)
 
 ragsiz = [
     [
@@ -137,9 +149,10 @@ cevap_C = [o.outputs[0].text for o in llm.chat(ragli, ayar, lora_request=ince_ay
 
 for k, a, b, c in zip(ornekler, cevap_A, cevap_B, cevap_C):
     k.update(cevap_A=a, cevap_B=b, cevap_C=c)
-with open(f"{CIKTI}/test_cevaplari.jsonl", "w", encoding="utf-8") as f:
+with open(YEREL / "test_cevaplari.jsonl", "w", encoding="utf-8") as f:
     for k in ornekler:
         f.write(json.dumps(k, ensure_ascii=False) + "\n")
+yukle([YEREL / "test_cevaplari.jsonl"], VERI, mesaj="Test cevapları (A, B, C)")
 
 # %%
 def beklenen(k):
@@ -157,7 +170,8 @@ kaynak_tablosu = pd.DataFrame(
         "C: ince ayar + RAG": cevap_ozeti(cevap_C, beklenenler),
     }
 ).T.round(3)
-kaynak_tablosu.to_csv(f"{CIKTI}/kaynak_sonuclari.csv")
+kaynak_tablosu.to_csv(YEREL / "kaynak_sonuclari.csv")
+yukle([YEREL / "kaynak_sonuclari.csv"], VERI, mesaj="Kaynak gösterme sonuçları")
 kaynak_tablosu
 
 # %% [markdown]
@@ -182,7 +196,7 @@ for k in random.Random(5).sample(ornekler, 3):
 # %%
 from vllm import LLM, SamplingParams
 
-ornekler = [json.loads(s) for s in open(f"{CIKTI}/test_cevaplari.jsonl", encoding="utf-8")]
+ornekler = [json.loads(s) for s in open(indir("test_cevaplari.jsonl", VERI), encoding="utf-8")]
 hakem = LLM(model="Qwen/Qwen2.5-14B-Instruct", dtype="bfloat16", max_model_len=8192, gpu_memory_utilization=0.90)
 
 HAKEM_SABLON = """Bir hukuk asistanının cevabını değerlendir.
@@ -228,11 +242,12 @@ puan_tablosu
 
 # %%
 bolumler = [
-    ("Arama (test soruları)", pd.read_csv(f"{CIKTI}/arama_sonuclari.csv", index_col=0)),
-    ("Kaynak gösterme", pd.read_csv(f"{CIKTI}/kaynak_sonuclari.csv", index_col=0)),
+    ("Arama (test soruları)", pd.read_csv(indir("arama_sonuclari.csv", VERI), index_col=0)),
+    ("Kaynak gösterme", pd.read_csv(indir("kaynak_sonuclari.csv", VERI), index_col=0)),
     ("Hakem puanı", puan_tablosu),
 ]
-with open(f"{CIKTI}/sonuclar.md", "w", encoding="utf-8") as f:
+with open(YEREL / "sonuclar.md", "w", encoding="utf-8") as f:
     for baslik, tablo in bolumler:
         f.write(f"### {baslik}\n\n{tablo.to_markdown()}\n\n")
-print(open(f"{CIKTI}/sonuclar.md", encoding="utf-8").read())
+yukle([YEREL / "sonuclar.md"], VERI, mesaj="Değerlendirme sonuçları")
+print(open(YEREL / "sonuclar.md", encoding="utf-8").read())

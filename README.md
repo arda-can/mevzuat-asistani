@@ -73,7 +73,9 @@ python -m pytest                # testler
 python araclar/notebook_derle.py  # notebooks/kaynak/*.py -> notebooks/*.ipynb
 ```
 
-Not defterleri Colab'da açılır (A100). Ara çıktılar Drive'da `MyDrive/mevzuat-asistani/` altında tutulur.
+Not defterleri Colab'da açılır (A100). Google Drive gerekmez: ara çıktılar (soru-cevaplar, vektörler,
+LoRA adapter'ı, sonuçlar) Hugging Face Hub'da gizli depolarda tutulur. Bunun için Colab'ın gizli anahtarlarına
+`HF_TOKEN` adıyla Write yetkili bir Hugging Face anahtarı eklenir (`src/asistan/hub.py`).
 Not defterleri git'te `notebooks/kaynak/` altında düz Python olarak durur; `.ipynb` dosyaları bunlardan üretilir.
 
 ## Proje yapısı

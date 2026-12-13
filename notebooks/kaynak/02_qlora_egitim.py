@@ -12,42 +12,51 @@
 # - **Çalışma zamanı:** A100 GPU
 # - **Süre / maliyet:** 1 epoch ~1-1,5 saat, yaklaşık **15-20 işlem birimi**
 # - **Girdi:** 1. not defterinin çıktısı `qa_egitim.jsonl`
-# - **Çıktı:** Drive'da `mevzuat-asistani/adapter/` (LoRA ağırlıkları, ~150 MB) ve `madde_vektorleri.npy`
+# - **Çıktı:** Hugging Face'te gizli `mevzuat-qwen2.5-7b-lora` deposunda LoRA adapter'ı (~160 MB);
+#   `mevzuat-asistani-veri` deposunda `madde_vektorleri.npy`
 #
-# Bağlantı koparsa not defterini baştan çalıştır: eğitim Drive'daki son kontrol noktasından devam eder.
+# Bağlantı koparsa not defterini baştan çalıştır: eğitim Hugging Face'e yüklenen son kontrol noktasından devam eder.
+#
+# **Hazırlık (bir kez):** [huggingface.co](https://huggingface.co) hesabı aç → Settings → Access Tokens →
+# *Create new token* (tür: **Write**). Colab'da sol menüdeki 🔑 anahtar simgesi → *Yeni gizli anahtar ekle* →
+# ad: `HF_TOKEN`, değer: anahtar → **Not defteri erişimi** açık. Çıktılar Drive'a değil, Hugging Face'teki
+# gizli depolara kaydedilir.
 
 # %%
-from google.colab import drive
-
-drive.mount("/content/drive")
-CIKTI = "/content/drive/MyDrive/mevzuat-asistani"
 REPO_URL = "https://github.com/arda-can/mevzuat-asistani.git"
-
 !git clone -q {REPO_URL} /content/mevzuat-asistani 2>/dev/null || git -C /content/mevzuat-asistani pull -q
 %cd /content/mevzuat-asistani
-!pip install -q -U transformers peft trl bitsandbytes accelerate datasets sentence-transformers
+!pip install -q -U transformers peft trl bitsandbytes accelerate datasets sentence-transformers huggingface_hub
+
+import sys
+
+sys.path.insert(0, "/content/mevzuat-asistani")
+from src.asistan.hub import MODEL_DEPOSU, VERI_DEPOSU, YEREL, giris, indir, yukle
+
+kullanici = giris()
+VERI = f"{kullanici}/{VERI_DEPOSU}"
+MODEL = f"{kullanici}/{MODEL_DEPOSU}"
+print("Hugging Face kullanıcısı:", kullanici)
 
 # %%
 import json
 import random
-import sys
 
 import numpy as np
 
-sys.path.insert(0, "/content/mevzuat-asistani")
 from src.asistan.bolme import maddeleri_oku
 from src.asistan.istemler import CEVAP_YOK, mesajlar
 
 maddeler = {m["id"]: m for m in maddeleri_oku()}
 madde_idleri = list(maddeler)
-qa = [json.loads(s) for s in open(f"{CIKTI}/qa_egitim.jsonl", encoding="utf-8")]
+qa = [json.loads(s) for s in open(indir("qa_egitim.jsonl", VERI), encoding="utf-8")]
 assert all(k["bolum"] == "egitim" for k in qa), "Eğitim dosyasında test maddesi olmamalı"
 print(len(qa), "eğitim sorusu,", len(maddeler), "madde")
 
 # %% [markdown]
 # ## Arama dizini (bge-m3)
 # Tüm maddeler (test maddeleri dahil, çünkü gerçek kullanımda da aranırlar) vektöre çevrilir.
-# Vektörler Drive'a kaydedilir; 3. not defteri ve API aynısını kullanır.
+# Vektörler Hugging Face'e yüklenir; 3. not defteri ve API aynısını kullanır.
 
 # %%
 from sentence_transformers import SentenceTransformer
@@ -67,8 +76,9 @@ madde_vek = gomucu.encode(
     normalize_embeddings=True,
     show_progress_bar=True,
 )
-np.save(f"{CIKTI}/madde_vektorleri.npy", madde_vek.astype(np.float16))
-json.dump(madde_idleri, open(f"{CIKTI}/madde_idleri.json", "w"))
+np.save(YEREL / "madde_vektorleri.npy", madde_vek.astype(np.float16))
+json.dump(madde_idleri, open(YEREL / "madde_idleri.json", "w"))
+yukle([YEREL / "madde_vektorleri.npy", YEREL / "madde_idleri.json"], VERI, mesaj="bge-m3 madde vektörleri")
 
 soru_vek = gomucu.encode([k["soru"] for k in qa], batch_size=64, normalize_embeddings=True, show_progress_bar=True)
 siralama = np.argsort(-(soru_vek @ madde_vek.T), axis=1)[:, :30]
@@ -149,7 +159,7 @@ model = AutoModelForCausalLM.from_pretrained(
 
 lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM")
 ayarlar = SFTConfig(
-    output_dir=f"{CIKTI}/kontrol_noktalari",
+    output_dir=str(YEREL / "kontrol_noktalari"),
     num_train_epochs=1,
     per_device_train_batch_size=4,
     gradient_accumulation_steps=4,
@@ -164,10 +174,15 @@ ayarlar = SFTConfig(
     eval_strategy="steps",
     eval_steps=50,
     save_strategy="steps",
-    save_steps=50,
+    save_steps=100,
     save_total_limit=2,
     load_best_model_at_end=True,
     metric_for_best_model="eval_loss",
+    # Kontrol noktaları gizli model deposuna yüklenir; bağlantı koparsa oradan devam edilir
+    push_to_hub=True,
+    hub_model_id=MODEL,
+    hub_private_repo=True,
+    hub_strategy="checkpoint",
     report_to="none",
 )
 egitici = SFTTrainer(
@@ -181,19 +196,25 @@ egitici = SFTTrainer(
 egitici.model.print_trainable_parameters()
 
 # %%
-import os
+from pathlib import Path
 
-devam = os.path.isdir(ayarlar.output_dir) and any(d.startswith("checkpoint-") for d in os.listdir(ayarlar.output_dir))
-egitici.train(resume_from_checkpoint=devam or None)
-egitici.save_model(f"{CIKTI}/adapter")
-tok.save_pretrained(f"{CIKTI}/adapter")
-print("Adapter kaydedildi:", f"{CIKTI}/adapter")
+from huggingface_hub import HfApi, snapshot_download
 
-# Drive'da yer kaplamasın: ara kontrol noktaları (~1 GB) artık gerekmiyor
-import shutil
+# Önceki oturumdan kalan kontrol noktası varsa Hub'dan indirip devam et
+api = HfApi()
+son_nokta = None
+if api.repo_exists(MODEL) and any(f.startswith("last-checkpoint/") for f in api.list_repo_files(MODEL)):
+    snapshot_download(MODEL, allow_patterns="last-checkpoint/*", local_dir=ayarlar.output_dir)
+    son_nokta = str(Path(ayarlar.output_dir) / "last-checkpoint")
+    print("Kaldığı yerden devam ediliyor:", son_nokta)
 
-shutil.rmtree(ayarlar.output_dir, ignore_errors=True)
-print("Ara kontrol noktaları silindi")
+egitici.train(resume_from_checkpoint=son_nokta)
+egitici.save_model(str(YEREL / "adapter"))
+egitici.push_to_hub(commit_message="Eğitim tamamlandı: en iyi adapter")
+# Ara kontrol noktası (~500 MB, optimizer durumu dahil) artık gerekmiyor
+if any(f.startswith("last-checkpoint/") for f in api.list_repo_files(MODEL)):
+    api.delete_folder("last-checkpoint", repo_id=MODEL, commit_message="Ara kontrol noktası silindi")
+print(f"Adapter → https://huggingface.co/{MODEL}")
 
 # %%
 import pandas as pd
@@ -201,13 +222,14 @@ import pandas as pd
 kayit = pd.DataFrame(egitici.state.log_history)
 ax = kayit.dropna(subset=["loss"]).plot(x="step", y="loss", label="eğitim kaybı", figsize=(8, 4))
 kayit.dropna(subset=["eval_loss"]).plot(x="step", y="eval_loss", label="doğrulama kaybı", ax=ax)
-ax.figure.savefig(f"{CIKTI}/kayip_egrisi.png", dpi=150, bbox_inches="tight")
+ax.figure.savefig(YEREL / "kayip_egrisi.png", dpi=150, bbox_inches="tight")
+yukle([YEREL / "kayip_egrisi.png"], VERI, mesaj="Kayıp eğrisi")
 
 # %% [markdown]
 # ## Hızlı deneme (eğitimde görülmemiş bir test maddesinden)
 
 # %%
-test_qa = [json.loads(s) for s in open(f"{CIKTI}/qa_test.jsonl", encoding="utf-8")]
+test_qa = [json.loads(s) for s in open(indir("qa_test.jsonl", VERI), encoding="utf-8")]
 ornek = random.Random(3).choice(test_qa)
 baglam = [maddeler[ornek["madde_id"]]]
 girdi = tok.apply_chat_template(mesajlar(ornek["soru"], baglam), add_generation_prompt=True, return_tensors="pt", return_dict=True).to("cuda")

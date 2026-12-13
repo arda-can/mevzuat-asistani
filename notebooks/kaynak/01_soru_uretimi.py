@@ -6,28 +6,35 @@
 #
 # - **Çalışma zamanı:** A100 GPU (Çalışma zamanı → Çalışma zamanı türünü değiştir → A100)
 # - **Süre / maliyet:** ~2.450 madde için kurulum dahil ~45-60 dk, yaklaşık **10-15 işlem birimi**
-# - **Çıktı:** Drive'da `mevzuat-asistani/qa_egitim.jsonl` ve `qa_test.jsonl`
+# - **Çıktı:** Hugging Face'te gizli `mevzuat-asistani-veri` deposunda `qa_egitim.jsonl` ve `qa_test.jsonl`
 #
 # Önce `DENEME = True` ile 20 maddede dene, çıktıları oku, sonra tamamını çalıştır.
+#
+# **Hazırlık (bir kez):** [huggingface.co](https://huggingface.co) hesabı aç → Settings → Access Tokens →
+# *Create new token* (tür: **Write**). Colab'da sol menüdeki 🔑 anahtar simgesi → *Yeni gizli anahtar ekle* →
+# ad: `HF_TOKEN`, değer: anahtar → **Not defteri erişimi** açık. Çıktılar Drive'a değil, Hugging Face'teki
+# gizli depolara kaydedilir.
 
 # %%
-from google.colab import drive
-
-drive.mount("/content/drive")
-CIKTI = "/content/drive/MyDrive/mevzuat-asistani"
 REPO_URL = "https://github.com/arda-can/mevzuat-asistani.git"
-
-!mkdir -p {CIKTI}
 !git clone -q {REPO_URL} /content/mevzuat-asistani 2>/dev/null || git -C /content/mevzuat-asistani pull -q
 %cd /content/mevzuat-asistani
 !pip install -q vllm
 
-# %%
-import json
-import random
 import sys
 
 sys.path.insert(0, "/content/mevzuat-asistani")
+from src.asistan.hub import MODEL_DEPOSU, VERI_DEPOSU, YEREL, giris, indir, yukle
+
+kullanici = giris()
+VERI = f"{kullanici}/{VERI_DEPOSU}"
+MODEL = f"{kullanici}/{MODEL_DEPOSU}"
+print("Hugging Face kullanıcısı:", kullanici)
+
+# %%
+import json
+import random
+
 from src.asistan.bolme import maddeleri_oku
 from src.asistan.istemler import KAYNAK_RE, kaynak_etiketi, soru_uretim_mesajlari
 from src.asistan.olcumler import json_ayikla
@@ -98,12 +105,14 @@ for k in random.Random(1).sample(kayitlar, min(8, len(kayitlar))):
 
 # %%
 if not DENEME:
+    yollar = []
     for bolum in ("egitim", "test"):
-        yol = f"{CIKTI}/qa_{bolum}.jsonl"
+        yol = YEREL / f"qa_{bolum}.jsonl"
         with open(yol, "w", encoding="utf-8") as f:
             for k in kayitlar:
                 if k["bolum"] == bolum:
                     f.write(json.dumps(k, ensure_ascii=False) + "\n")
-        print("Kaydedildi:", yol)
+        yollar.append(yol)
+    yukle(yollar, VERI, mesaj=f"Soru-cevaplar: {len(kayitlar)} soru")
 else:
     print("DENEME modu: dosya kaydedilmedi. Çıktılar iyiyse DENEME = False yapıp baştan çalıştır.")
