@@ -23,7 +23,7 @@ def kaynak_etiketi(madde: dict) -> str:
     return f"[Kaynak: {madde['kisa_ad']} md. {madde['madde']}]"
 
 
-def baglam_metni(maddeler: list[dict], maks_karakter: int = 2500) -> str:
+def baglam_metni(maddeler: list[dict], maks_karakter: int = 1500) -> str:
     """RAG ile bulunan maddeleri modele verilecek metne çevirir."""
     parcalar = []
     for m in maddeler:

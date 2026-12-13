@@ -40,11 +40,11 @@ Soru: "Kiraladığım evin kombisi bozuldu, ev sahibi yaptırmak zorunda mı?"
 
 ## Yöntem
 
-| Adım | Not defteri | Ne yapılır | Tahmini maliyet (A100) |
+| Adım | Not defteri | Ne yapılır | Tahmini maliyet (L4) |
 |---|---|---|---|
-| 1 | [`01_soru_uretimi`](notebooks/01_soru_uretimi.ipynb) [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arda-can/mevzuat-asistani/blob/master/notebooks/01_soru_uretimi.ipynb) | Qwen2.5-14B-Instruct (vLLM) her maddeden 3 soru-cevap üretir: doğrudan, günlük dilde senaryo, ayrıntı | ~10-15 birim |
-| 2 | [`02_qlora_egitim`](notebooks/02_qlora_egitim.ipynb) [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arda-can/mevzuat-asistani/blob/master/notebooks/02_qlora_egitim.ipynb) | bge-m3 dizini + RAFT tarzı eğitim verisi + Qwen2.5-7B QLoRA (4-bit, r=16) | ~15-20 birim |
-| 3 | [`03_degerlendirme`](notebooks/03_degerlendirme.ipynb) [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arda-can/mevzuat-asistani/blob/master/notebooks/03_degerlendirme.ipynb) | Arama ölçümleri + üç sistemin karşılaştırması + hakem model puanı | ~10-15 birim |
+| 1 | [`01_soru_uretimi`](notebooks/01_soru_uretimi.ipynb) [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arda-can/mevzuat-asistani/blob/master/notebooks/01_soru_uretimi.ipynb) | Qwen2.5-14B-Instruct (vLLM) her maddeden 3 soru-cevap üretir: doğrudan, günlük dilde senaryo, ayrıntı | ~3 birim |
+| 2 | [`02_qlora_egitim`](notebooks/02_qlora_egitim.ipynb) [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arda-can/mevzuat-asistani/blob/master/notebooks/02_qlora_egitim.ipynb) | bge-m3 dizini + RAFT tarzı eğitim verisi + Qwen2.5-7B QLoRA (4-bit, r=16) | ~6-8 birim |
+| 3 | [`03_degerlendirme`](notebooks/03_degerlendirme.ipynb) [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arda-can/mevzuat-asistani/blob/master/notebooks/03_degerlendirme.ipynb) | Arama ölçümleri + üç sistemin karşılaştırması + hakem model puanı | ~3 birim |
 
 **RAFT tarzı eğitim:** Model soruyu, aramanın gerçekten bulduğu 4 maddeyle birlikte görür.
 Örneklerin %85'inde doğru madde bu dördün arasındadır (sırası karışık, yanında yanıltıcı maddeler);
@@ -73,7 +73,7 @@ python -m pytest                # testler
 python araclar/notebook_derle.py  # notebooks/kaynak/*.py -> notebooks/*.ipynb
 ```
 
-Not defterleri Colab'da açılır (A100). Google Drive gerekmez: ara çıktılar (soru-cevaplar, vektörler,
+Not defterleri Colab'da açılır: L4 (24 GB) ya da A100. L4'te 14B üretici ve hakem modelin 4-bit AWQ sürümü kullanılır. Google Drive gerekmez: ara çıktılar (soru-cevaplar, vektörler,
 LoRA adapter'ı, sonuçlar) Hugging Face Hub'da gizli depolarda tutulur. Bunun için Colab'ın gizli anahtarlarına
 `HF_TOKEN` adıyla Write yetkili bir Hugging Face anahtarı eklenir (`src/asistan/hub.py`).
 Not defterleri git'te `notebooks/kaynak/` altında düz Python olarak durur; `.ipynb` dosyaları bunlardan üretilir.

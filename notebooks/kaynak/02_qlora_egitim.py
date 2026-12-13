@@ -9,8 +9,8 @@
 # - %15 örnekte doğru madde yoktur → model "Verilen kanun maddelerinde bu sorunun cevabı bulunmuyor." demeyi
 #   öğrenir (uydurmak yerine).
 #
-# - **Çalışma zamanı:** A100 GPU
-# - **Süre / maliyet:** 1 epoch ~1-1,5 saat, yaklaşık **15-20 işlem birimi**
+# - **Çalışma zamanı:** L4 GPU (24 GB) ya da A100; T4 yetmez
+# - **Süre / maliyet:** 1 epoch L4'te ~3-4 saat (~6-8 işlem birimi), A100'de ~1-1,5 saat (~10 birim)
 # - **Girdi:** 1. not defterinin çıktısı `qa_egitim.jsonl`
 # - **Çıktı:** Hugging Face'te gizli `mevzuat-qwen2.5-7b-lora` deposunda LoRA adapter'ı (~160 MB);
 #   `mevzuat-asistani-veri` deposunda `madde_vektorleri.npy`
@@ -38,11 +38,13 @@ if not gpu:
     raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → A100 GPU seç, sonra Tümünü çalıştır.")
 print("GPU:", gpu)
 bellek_mib = int(gpu.split(",")[1].strip().split()[0])
-if bellek_mib < 35000:
+if bellek_mib < 20000:
     raise RuntimeError(
-        f"Bu GPU'nun belleği {bellek_mib // 1024} GB; bu not defteri en az 40 GB ister (A100). "
-        "Çalışma zamanı → Çalışma zamanı türünü değiştir → A100 GPU seç, sonra Tümünü çalıştır."
+        f"Bu GPU'nun belleği {bellek_mib // 1024} GB; en az 24 GB gerekir. "
+        "Çalışma zamanı → Çalışma zamanı türünü değiştir → L4 GPU (ya da A100) seç, sonra Tümünü çalıştır."
     )
+BUYUK_GPU = bellek_mib >= 35000  # A100 40 GB; değilse L4 24 GB ayarları kullanılır
+print("Ayarlar:", "A100 (tam model)" if BUYUK_GPU else "L4 (4-bit AWQ model, küçük grup)")
 
 # 2) Kurulum: paketler PyTorch'u güncellediği için kurulumdan sonra oturum yeniden başlatılmalı.
 #    İlk çalıştırmada oturum kendiliğinden yeniden başlar; bağlantı gelince tekrar "Tümünü çalıştır" de.
@@ -182,16 +184,31 @@ model = AutoModelForCausalLM.from_pretrained(
     attn_implementation="sdpa",
 )
 
+# Sınırı aşan örnek kırpılırsa cevabın sonu (kaynak etiketi) kaybolur; bu yüzden kırpmak yerine atılır
+MAKS_TOKEN = 3072
+
+
+def token_sayisi(ornek):
+    metin = tok.apply_chat_template(ornek["prompt"] + ornek["completion"], tokenize=False)
+    return len(tok(metin)["input_ids"])
+
+
+onceki = len(ds_egitim)
+ds_egitim = ds_egitim.filter(lambda o: token_sayisi(o) <= MAKS_TOKEN)
+ds_dogrulama = ds_dogrulama.filter(lambda o: token_sayisi(o) <= MAKS_TOKEN)
+print(f"Uzunluk sınırını aşan {onceki - len(ds_egitim)} eğitim örneği atıldı; kalan {len(ds_egitim)}")
+
 lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM")
 ayarlar = SFTConfig(
     output_dir=str(YEREL / "kontrol_noktalari"),
     num_train_epochs=1,
-    per_device_train_batch_size=4,
-    gradient_accumulation_steps=4,
+    # Etkin grup boyutu iki GPU'da da 16
+    per_device_train_batch_size=4 if BUYUK_GPU else 2,
+    gradient_accumulation_steps=4 if BUYUK_GPU else 8,
     learning_rate=2e-4,
     lr_scheduler_type="cosine",
     warmup_ratio=0.03,
-    max_length=3072,
+    max_length=MAKS_TOKEN,
     completion_only_loss=True,  # kayıp yalnızca cevap kısmında hesaplanır
     gradient_checkpointing=True,
     bf16=True,
