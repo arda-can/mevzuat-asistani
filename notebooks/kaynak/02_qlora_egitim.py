@@ -189,6 +189,12 @@ egitici.save_model(f"{CIKTI}/adapter")
 tok.save_pretrained(f"{CIKTI}/adapter")
 print("Adapter kaydedildi:", f"{CIKTI}/adapter")
 
+# Drive'da yer kaplamasın: ara kontrol noktaları (~1 GB) artık gerekmiyor
+import shutil
+
+shutil.rmtree(ayarlar.output_dir, ignore_errors=True)
+print("Ara kontrol noktaları silindi")
+
 # %%
 import pandas as pd
 
