@@ -28,7 +28,7 @@ gpu = ""
 if shutil.which("nvidia-smi"):
     gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
 if not gpu:
-    raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → A100 GPU seç, sonra Tümünü çalıştır.")
+    raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → L4 GPU seç, sonra Tümünü çalıştır.")
 print("GPU:", gpu)
 bellek_mib = int(gpu.split(",")[1].strip().split()[0])
 if bellek_mib < 20000:
