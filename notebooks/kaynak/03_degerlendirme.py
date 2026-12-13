@@ -28,7 +28,26 @@
 REPO_URL = "https://github.com/arda-can/mevzuat-asistani.git"
 !git clone -q {REPO_URL} /content/mevzuat-asistani 2>/dev/null || git -C /content/mevzuat-asistani pull -q
 %cd /content/mevzuat-asistani
-!pip install -q vllm sentence-transformers rank_bm25
+import os
+import shutil
+import subprocess
+
+# 1) GPU kontrolü
+gpu = ""
+if shutil.which("nvidia-smi"):
+    gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
+if not gpu:
+    raise RuntimeError("GPU yok. Çalışma zamanı → Çalışma zamanı türünü değiştir → A100 GPU seç, sonra Tümünü çalıştır.")
+print("GPU:", gpu)
+
+# 2) Kurulum: paketler PyTorch'u güncellediği için kurulumdan sonra oturum yeniden başlatılmalı.
+#    İlk çalıştırmada oturum kendiliğinden yeniden başlar; bağlantı gelince tekrar "Tümünü çalıştır" de.
+ISARET = "/content/.kurulum_tamam_03"
+if not os.path.exists(ISARET):
+    !pip install -q vllm sentence-transformers rank_bm25
+    open(ISARET, "w").close()
+    print("Kurulum bitti, oturum yeniden başlatılıyor. Bağlantı gelince yeniden 'Tümünü çalıştır' de.")
+    os.kill(os.getpid(), 9)
 
 import sys
 
